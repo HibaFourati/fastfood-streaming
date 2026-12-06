@@ -1,0 +1,21 @@
+# Environnement Python et fichiers temporaires
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Fichiers générés par Scala, sbt et les éditeurs
+target/
+.bsp/
+.bloop/
+.metals/
+
+# Images et résultats générés
+data/
+
+# Modèles et fichiers de comparaison générés
+models/
+
+# Fichiers du système
+.DS_Store
+Thumbs.db
