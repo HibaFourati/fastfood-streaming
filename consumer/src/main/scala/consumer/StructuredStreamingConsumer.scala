@@ -26,7 +26,9 @@ object StructuredStreamingConsumer {
   def main(args: Array[String]): Unit = {
 
     // 1. Configuration du Consumer.
-    val config = ConfigFactory.load().getConfig("consumer")
+    // Utilise la configuration habituelle, ou celle donnée en argument.
+val configName = args.headOption.getOrElse("application")
+val config = ConfigFactory.load(configName).getConfig("consumer")
 
     val inputDir = config.getString("input-dir")
     val outputDir = config.getString("output-dir")
@@ -35,6 +37,19 @@ object StructuredStreamingConsumer {
     val metadataPath = config.getString("metadata-path")
     val maxFiles = config.getInt("max-files-per-trigger")
     val triggerInterval = config.getString("trigger-interval")
+    val triggerMode = config.getString("trigger-mode")
+
+require(
+  Set("continuous", "available-now").contains(triggerMode),
+  "trigger-mode doit être continuous ou available-now."
+)
+
+val selectedTrigger =
+  if (triggerMode == "available-now") {
+    Trigger.AvailableNow()
+  } else {
+    Trigger.ProcessingTime(triggerInterval)
+  }
     val metricsDir = config.getString("metrics-dir")
 
     require(maxFiles > 0, "max-files-per-trigger doit être positif.")
@@ -152,6 +167,9 @@ spark.streams.addListener(
       }
 
       // 5. Enregistre les nouvelles lignes en Parquet.
+      // Horloge monotone : mesure le temps écoulé,
+// indépendamment des corrections de l'heure système.
+val startNanos = System.nanoTime()
       val query = predictions.writeStream
         .format("parquet")
         .outputMode("append")
@@ -160,7 +178,7 @@ spark.streams.addListener(
           "checkpointLocation",
           s"$checkpointDir/classification"
         )
-        .trigger(Trigger.ProcessingTime(triggerInterval))
+        .trigger(selectedTrigger)
         .start()
 
       println(s"Consumer : surveillance de $inputDir")
@@ -168,6 +186,15 @@ spark.streams.addListener(
       println("Pour arrêter : Ctrl + C")
 
       query.awaitTermination()
+      if (triggerMode == "available-now") {
+
+  val elapsedSeconds =
+    (System.nanoTime() - startNanos) / 1000000000.0
+
+  println(
+    f"Traitement des fichiers disponibles terminé en $elapsedSeconds%.3f secondes."
+  )
+}
 
     } finally {
       spark.stop()

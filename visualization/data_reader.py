@@ -19,8 +19,8 @@ RESULT_COLUMNS = [
 ]
 
 
-def read_predictions():
-    output = PROJECT_ROOT / "data" / "output"
+def read_predictions(output_dir="data/output"):
+    output = PROJECT_ROOT / output_dir
     logs = output / "_spark_metadata"
 
     # Le dashboard pourra démarrer avant les premiers résultats.

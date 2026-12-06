@@ -1,0 +1,22 @@
+{
+  "experiment": "900_216089dec89f",
+  "scenario": "900 images disponibles avant le démarrage",
+  "trigger": "available-now",
+  "max_files_per_trigger": 900,
+  "input_files": 900,
+  "output_rows": 900,
+  "distinct_output_paths": 900,
+  "successful_predictions": 900,
+  "processing_errors": 0,
+  "missing_files": 0,
+  "unexpected_files": 0,
+  "query_elapsed_seconds": 38.242,
+  "query_images_per_second": 23.534333978348414,
+  "spark_add_batch_seconds": 33.335,
+  "timing_method": "System.nanoTime",
+  "timing_scope": "Démarrage de la requête, découverte et lecture des fichiers, préparation, chargements des modèles dans les tâches, prédictions et écriture Parquet.",
+  "excluded_from_timing": "Copie préalable des images, initialisation de Spark et vérification initiale du modèle.",
+  "model_sha256": "0dd832b61589bda893850ffd2b838655d46f88c85048ddb1b08027918457d805",
+  "system": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "interpretation": "Premier essai de débit, pas une capacité maximale. Le statut ok indique une réussite technique, pas une classification correcte."
+}
