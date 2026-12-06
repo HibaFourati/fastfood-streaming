@@ -12,6 +12,8 @@ Construire un pipeline de classification d’images comprenant :
 
 ## Architecture
 
+[Consulter le schéma d’architecture](docs/architecture.pdf)
+
 ### Préparation du modèle
 
 Images Train → préparation Python → entraînement et validation
