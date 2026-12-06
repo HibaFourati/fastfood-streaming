@@ -1,0 +1,18 @@
+{
+  "classes": [
+    "Burger",
+    "Donut",
+    "Hot Dog",
+    "Pizza",
+    "Taco"
+  ],
+  "image_size": 32,
+  "color_mode": "RGB",
+  "resize_method": "NEAREST",
+  "normalization": "divide_by_255",
+  "feature_order": "HWC",
+  "validation_accuracy": 0.465625,
+  "training_seconds": 7.506255719999899,
+  "model_type": "RandomForestClassifier",
+  "n_estimators": 200
+}

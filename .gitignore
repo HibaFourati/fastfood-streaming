@@ -14,7 +14,9 @@ target/
 data/
 
 # Modèles et fichiers de comparaison générés
-models/
+models/*
+!models/fastfood_model.onnx
+!models/fastfood_metadata.json
 
 # Fichiers du système
 .DS_Store
