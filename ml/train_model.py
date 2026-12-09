@@ -85,6 +85,7 @@ if __name__ == "__main__":
 
     model.fit(x_train, y_train)
 
+# on calcule le temps écoulé depuis le départ 
     training_seconds = perf_counter() - start
     print(f"Durée d'entraînement : {training_seconds:.2f} secondes")
 
@@ -112,6 +113,7 @@ if __name__ == "__main__":
         initial_types=[
             ("features", FloatTensorType([None, 3072]))
         ],
+        # Envoyer les scores sous forme de tableau , c'est plus simple à lire en Scala
         options={id(model): {"zipmap": False}},
         target_opset=17
     )
