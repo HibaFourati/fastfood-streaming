@@ -1,180 +1,62 @@
 # Classification d’images de fast-food avec Spark
 
-## Objectif
+## Fonctionnement
 
-Construire un pipeline de classification d’images comprenant :
+Le projet utilise Scala 2.12.18, Spark 3.5.5 et un modèle RandomForest
+entraîné en Python, puis exporté au format ONNX.
 
-- un Producer Scala / Spark Core qui simule les arrivées par lots ;
-- un Consumer Scala / Spark Structured Streaming qui classe les images ;
-- un modèle entraîné en Python et exporté en ONNX ;
-- des résultats enregistrés en Parquet ;
-- un tableau de bord Streamlit actualisé périodiquement.
+Deux étapes Consumer sont distinctes :
 
-## Architecture
+1. `PreparationConsumer` prépare Train et Valid, sans modèle. Il écrit les
+   caractéristiques et les vraies étiquettes en Parquet dans Output.
+2. `ml/train_model.py`, lancé manuellement, lit ces données, entraîne et
+   évalue le modèle, puis exporte ONNX et ses métadonnées.
+3. `StructuredStreamingConsumer` utilise le modèle entraîné pour classer les
+   nouveaux fichiers. Streamlit affiche les résultats Parquet et les durées.
 
-[Consulter le schéma d’architecture](docs/architecture.pdf)
+Une nouvelle image ne déclenche pas de réentraînement.
 
-### Préparation du modèle
+## Installation depuis une copie neuve
 
-Images Train → préparation Python → entraînement et validation
-→ export du modèle ONNX et des métadonnées.
-
-### Traitement des images
-
-Images Test → Producer → dossier destination → Consumer
-→ préparation des pixels → prédiction ONNX → résultats Parquet
-→ affichage dans Streamlit.
-
-Le Consumer charge un modèle pour chaque partition non vide et le
-réutilise pour les images de cette partition. Il libère ce modèle
-à la fin de la tâche.
-
-Les mesures de performance sont enregistrées séparément.
-Le checkpoint conserve la progression de la requête pour sa reprise.
-
-## Organisation
-
-| Dossier | Rôle |
-|---|---|
-| producer/ | Module Scala du Producer |
-| consumer/ | Module Scala du Consumer et classification ONNX |
-| ml/ | Préparation, entraînement, notebook et tests Python |
-| models/ | Modèles générés et métadonnées |
-| visualization/ | Lecture des résultats et application Streamlit |
-| data/ | Images, résultats, mesures et checkpoints |
-| docs/benchmarks/ | Rapports des essais de performance |
-
-Les dossiers data/ et models/ sont exclus de Git.
-Ils doivent être alimentés ou générés lors de l’installation.
-
-## Données
-
-Dataset :
-https://www.kaggle.com/datasets/utkarshsaxenadn/fast-food-classification-dataset
-
-Classes retenues : Burger, Donut, Hot Dog, Pizza, Taco.
-
-| Ensemble | Nombre d’images | Utilisation |
-|---|---:|---|
-| Train | 7 500 | Entraînement |
-| Valid | 1 600 | Validation |
-| Test | 900 | Évaluation finale et essais du pipeline |
-
-Placer les images dans data/Source/ en conservant les sous-dossiers
-Train, Valid et Test, puis un dossier par classe dans chaque ensemble.
-Le dossier de la classe Hot Dog conserve son espace.
-
-Test n’est pas utilisé pour entraîner le modèle.
-
-## Prérequis
-
-Environnement utilisé : Ubuntu sous WSL2.
-
-- Java 17
-- Python 3.10
-- lanceur sbt
-- sbt 1.10.7, fixé dans project/build.properties
-- Scala 2.12.18 et Spark 3.5.5, déclarés dans build.sbt
-
-Toutes les commandes suivantes sont à exécuter dans Ubuntu,
-depuis la racine du projet.
-
-## Installation
+Prérequis : Ubuntu/WSL2, Java 17, Python 3.10 avec venv et un lanceur sbt.
+La version sbt 1.10.7 est fixée dans `project/build.properties`.
+Exécuter les commandes depuis la racine du projet.
 
 ```bash
 git clone https://github.com/HibaFourati/fastfood-streaming.git
 cd fastfood-streaming
-
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-
-mkdir -p models data/destination data/staging
-mkdir -p data/output data/metrics data/checkpoint
-
-sbt compile
+python scripts/init_project.py
+sbt "producer/compile" "consumer/compile"
 ```
 
-Télécharger et organiser le dataset avant de lancer l’entraînement.
+Le modèle `models/fastfood_model.onnx` et ses métadonnées sont inclus dans Git.
+L’entraînement n’est donc pas nécessaire pour tester une image extérieure.
+Les images, Parquet, métriques, checkpoints et manifestes locaux de `data/`
+sont exclus de Git. Le script d’initialisation recrée les dossiers et les
+manifestes à partir des configurations versionnées, sans supprimer les essais
+existants. Si un manifeste existant ne correspond pas aux configurations,
+il s’arrête pour éviter d’écraser cet essai.
 
-## Entraînement et export
+Si les fichiers de configuration changent, vérifier leur cohérence avec les
+manifestes avant de relancer. Les identifiants présents dans les configurations
+nomment les dossiers de l’essai, pas des ressources sur un serveur externe.
 
-```bash
-source .venv/bin/activate
-python ml/train_model.py
-```
+## Démonstration avec une image extérieure
 
-Fichiers produits :
-
-- models/fastfood_model.onnx
-- models/fastfood_metadata.json
-
-Préparation : RGB, 32 × 32 pixels, redimensionnement NEAREST,
-normalisation par 255 et aplatissement dans l’ordre HWC.
-
-Modèle : RandomForestClassifier, 200 arbres, random_state=42.
-
-### Notebook
-
-Le notebook exécuté ml/training.ipynb contient la démarche,
-les résultats par classe et la vérification de l’export ONNX.
-
-Il utilise les fonctions Python du projet.
-Ses exports sont placés dans models/notebook/ pour conserver
-le modèle utilisé par le Consumer.
-
-Pour l’exécuter depuis le terminal :
-
-```bash
-python -m ipykernel install --user \
-  --name fastfood-streaming \
-  --display-name "Python (fastfood-streaming)"
-
-python - <<'PY'
-from pathlib import Path
-import nbformat
-from nbclient import NotebookClient
-
-root = Path.cwd()
-path = root / "ml/training.ipynb"
-notebook = nbformat.read(path, as_version=4)
-
-client = NotebookClient(
-    notebook,
-    timeout=600,
-    kernel_name="fastfood-streaming",
-    resources={"metadata": {"path": str(root)}}
-)
-
-try:
-    client.execute()
-finally:
-    nbformat.write(notebook, path)
-PY
-```
-
-### Résultats de validation observés
-
-- Accuracy scikit-learn : 46,56 %.
-- Accuracy ONNX : 46,69 %.
-- Scores numériquement équivalents sur 1 600 images.
-- 18 désaccords de classe, tous associés à des quasi-égalités.
-- Aucun désaccord hors de la tolérance de départage vérifiée.
-
-Ces résultats montrent les limites du modèle.
-Un score de prédiction n’est pas une garantie de justesse.
-
-## Démonstration en streaming
+Après l’installation, lancer ces deux programmes dans des terminaux séparés.
 
 ### Terminal 1 : Consumer
 
 ```bash
-sbt "consumer/runMain consumer.StructuredStreamingConsumer"
+sbt "consumer/runMain consumer.StructuredStreamingConsumer consumer-demo"
 ```
 
-Le Consumer utilise consumer/src/main/resources/application.conf.
-
-Il surveille data/destination et écrit dans data/output.
+Attendre le message de surveillance du dossier d’entrée. Le dossier exact est
+indiqué dans `consumer/src/main/resources/consumer-demo.conf` et dans le
+manifeste généré `data/classification/current.json`.
 
 ### Terminal 2 : Streamlit
 
@@ -183,147 +65,133 @@ source .venv/bin/activate
 python -m streamlit run visualization/app.py
 ```
 
-Ouvrir http://localhost:8501 et garder le terminal actif.
+Ouvrir http://localhost:8501, choisir une image JPG, PNG ou WebP, puis cliquer
+sur « Envoyer au Consumer ». L’application publie une copie PNG complète via
+staging dans l’entrée surveillée. Le Consumer traite cette image et Streamlit
+retrouve le résultat correspondant. Le dataset n’est pas requis pour cet essai.
 
-Le tableau de bord affiche les résultats, les images, les scores
-et les mesures disponibles. Il se rafraîchit toutes les cinq secondes.
+On peut aussi copier une nouvelle image JPG/JPEG/PNG dans le dossier d’entrée
+indiqué par le Consumer. Elle apparaîtra dans le tableau et la galerie après
+validation du résultat. Donner un nouveau nom au fichier pour un nouvel envoi.
+Le passage par staging puis un déplacement sur le même système de fichiers
+évite la lecture d’une copie incomplète.
 
-### Terminal 3 : Producer
+## Dataset et Producer
 
-```bash
-sbt "producer/runMain producer.FileProducer"
+Source : https://www.kaggle.com/datasets/utkarshsaxenadn/fast-food-classification-dataset
+
+Télécharger le dataset séparément et organiser les fichiers ainsi :
+
+```text
+data/Source/
+  Train/{Burger,Donut,Hot Dog,Pizza,Taco}/
+  Valid/{Burger,Donut,Hot Dog,Pizza,Taco}/
+  Test/{Burger,Donut,Hot Dog,Pizza,Taco}/
 ```
 
-Le Producer utilise producer/src/main/resources/application.conf.
+| Ensemble | Effectifs utilisés |
+|---|---|
+| Train | 7 500, soit 1 500 par classe |
+| Valid | 1 600, soit 300 par classe sauf Taco : 400 |
+| Test | 900, soit 200 par classe sauf Taco : 100 |
 
-Réglages de démonstration :
-
-- batch-size = 2
-- interval = "2 seconds"
-- max-images = 10
-
-max-images = 0 permet d’envoyer toutes les images.
-
-Les images sont copiées dans staging, puis publiées par renommage
-dans destination, sur le même système de fichiers local.
-
-Chaque exécution ajoute un identifiant aux noms des fichiers.
-Un nouvel envoi peut donc contenir des copies des mêmes images.
-Les compteurs du dashboard représentent des fichiers traités,
-pas nécessairement des images sources distinctes.
-
-## Résultats et reprise
-
-Le Parquet contient :
-
-- path
-- size_bytes
-- predicted_class
-- score
-- status
-- error_message
-- processed_at
-
-status = ok signifie que la prédiction a été exécutée.
-Cela ne signifie pas que la classe est correcte.
-
-Une image illisible produit une ligne avec status = error.
-
-Le dashboard lit les fichiers déclarés comme validés dans
-le journal _spark_metadata du sink Parquet.
-
-Conserver le checkpoint et le dossier de sortie pour une reprise.
-Ne pas lancer deux Consumers avec le même checkpoint.
-Pour un nouvel essai indépendant, choisir de nouveaux dossiers
-d’entrée, de sortie, de mesures et de checkpoint.
-
-## Traitement en masse
-
-Le mode available-now traite les fichiers disponibles puis termine.
-
-La configuration consumer-benchmark.conf utilise des dossiers
-distincts de ceux de la démonstration. Les données préparatoires
-de l’essai ne sont pas incluses dans Git.
-
-Pour préparer un nouvel essai sur les 900 images :
+Avec le Consumer et Streamlit actifs, lancer dans un troisième terminal :
 
 ```bash
-python - <<'PY'
-from pathlib import Path
-import shutil
-import uuid
-
-images = sorted(
-    path for path in Path("data/Source/Test").rglob("*")
-    if path.is_file()
-    and path.suffix.lower() in {".jpg", ".jpeg", ".png"}
-)
-assert len(images) == 900
-
-run = Path("data/benchmarks") / f"900_{uuid.uuid4().hex[:12]}"
-source = run / "input"
-source.mkdir(parents=True, exist_ok=False)
-
-for image in images:
-    shutil.copy2(image, source / f"{image.parent.name}__{image.name}")
-
-Path("consumer/src/main/resources/consumer-benchmark.conf").write_text(
-    f'''include "application.conf"
-consumer {{
-  input-dir = "{source.as_posix()}"
-  output-dir = "{run.as_posix()}/output"
-  checkpoint-dir = "{run.as_posix()}/checkpoint"
-  metrics-dir = "{run.as_posix()}/metrics"
-  trigger-mode = "available-now"
-  max-files-per-trigger = 900
-}}
-''',
-    encoding="utf-8"
-)
-print("Dossier de cet essai :", run)
-PY
+sbt "producer/runMain producer.FileProducer producer-demo"
 ```
 
-Arrêter la démonstration et Streamlit avant le benchmark,
-puis lancer une seule fois :
+Cette commande utilise `producer-demo.conf`, qui publie vers la même entrée
+que `consumer-demo.conf`. Le Producer envoie le nombre configuré dans
+`max-images`, puis s’arrête. Zéro signifie toutes les images. `batch-size`
+et `interval` règlent la taille des envois et la pause entre deux lots.
+Le renommage utilise un UUID par lancement. Plusieurs envois peuvent donc
+contenir les mêmes photos avec des chemins différents.
+
+Les configurations `application.conf` restent disponibles pour le parcours
+historique `data/destination` vers `data/output`. Ne pas les mélanger avec les
+configurations `*-demo` et le manifeste actif du dashboard.
+
+## Refaire la préparation et l’entraînement
+
+Cette étape nécessite les ensembles Train et Valid complets.
+Les commandes ci-dessous sont successives : attendre la fin de chacune.
+Pour un premier essai, après `python scripts/init_project.py` :
+
+```bash
+sbt "producer/runMain producer.FileProducer producer-prepare-train"
+sbt "consumer/runMain consumer.PreparationConsumer consumer-prepare-train"
+sbt "producer/runMain producer.FileProducer producer-prepare-valid"
+sbt "consumer/runMain consumer.PreparationConsumer consumer-prepare-valid"
+source .venv/bin/activate
+python ml/train_model.py
+```
+
+Le script Python lit `data/preparation/current.json`, contrôle les effectifs,
+les étiquettes, les dimensions et les erreurs avant d’entraîner. Il remplace
+le modèle principal après vérification ONNX et archive les anciens fichiers
+dans `models/history/`. Redémarrer le Consumer de classification après un
+changement de modèle.
+
+Ne pas relancer les Producers de préparation sur le même essai pour refaire
+un apprentissage : leurs nouveaux UUID ajouteraient des copies. Conserver les
+résultats et checkpoints pour une reprise, ou choisir de nouveaux chemins
+cohérents pour un essai indépendant. Ne pas supprimer un checkpoint seul.
+
+Les fichiers Python de contrôle et `ml/training.ipynb` conservent des essais
+historiques avec préparation Python. Ils ne constituent pas le parcours actuel
+d’entraînement depuis les Parquet du Consumer.
+
+## Mesures et résultats
+
+La préparation est RGB, 32 × 32, au plus proche voisin, divisée par 255,
+avec 3 072 valeurs dans l’ordre HWC. Le modèle est une forêt de 200 arbres.
+
+Résultats de l’essai `docs/training/2aa8f6f27443.json` :
+
+- Accuracy Python sur Valid : 48,75 %.
+- Accuracy ONNX sur Valid : 48,88 %.
+- Scores équivalents à la tolérance testée.
+- 11 différences de classe, toutes liées à des quasi-égalités.
+
+Chaque résultat de classification contient `path`, `size_bytes`,
+`predicted_class`, `score`, `status`, `error_message`, `processed_at`
+et `processing_ms`. Le statut `ok` indique une prédiction exécutée,
+pas forcément correcte.
+
+`processing_ms` mesure la préparation des pixels et la prédiction. Il exclut
+l’attente, la lecture initiale Spark, le chargement du modèle par partition
+et l’écriture Parquet. Les JSON de métriques conservent séparément les mesures
+Spark des micro-lots. Le débit affiché pour cette étape utilise `addBatch`.
+
+Le Consumer traite au maximum le nombre de nouveaux fichiers configuré par
+micro-lot. Le mode nommé `continuous` utilise `Trigger.ProcessingTime`, pas
+le moteur Continuous Processing de Spark. Une cadence de deux secondes ne
+garantit pas un résultat en deux secondes. Streamlit se rafraîchit toutes
+les cinq secondes et lit les fichiers validés dans `_spark_metadata`.
+
+## Benchmark historique
+
+`docs/benchmarks/900_216089dec89f.json` décrit un ancien essai :
+900 résultats sans échec, requête de 38,242 secondes, environ 23,53 images/s.
+Ces chiffres ne sont pas un benchmark de la nouvelle version du modèle.
+
+`consumer-benchmark.conf` conserve les chemins de cet ancien essai.
+Pour un nouveau benchmark, préparer des dossiers distincts, y publier les
+images, adapter entrée/sortie/checkpoint/métriques, choisir `available-now`
+et lancer :
 
 ```bash
 sbt "consumer/runMain consumer.StructuredStreamingConsumer consumer-benchmark"
 ```
 
-Pour répéter l’essai complet, préparer de nouveaux dossiers :
-réutiliser le checkpoint précédent ne retraitera pas les mêmes fichiers.
+Vérifier le nombre de résultats et les erreurs avant d’interpréter le débit.
+Le chronomètre global commence avant le démarrage de la requête et s’arrête
+à sa terminaison. Il exclut la copie préalable et l’initialisation de Spark.
 
-### Premier essai observé
+## Reprise
 
-Rapport : docs/benchmarks/900_216089dec89f.json
-
-- 900 fichiers d’entrée.
-- 900 résultats distincts.
-- Aucun fichier manquant ou inattendu.
-- Aucun échec technique.
-- Durée de la requête : 38,242 secondes.
-- Débit correspondant : environ 23,53 images/seconde.
-
-Chronométrage avec System.nanoTime, depuis juste avant le démarrage
-de la requête jusqu’à sa terminaison.
-
-Inclus : démarrage de la requête, découverte, lecture, préparation,
-chargements du modèle dans les tâches, prédictions et écriture Parquet.
-
-Exclus : copie préalable, initialisation de Spark,
-vérification initiale du modèle et affichage Streamlit.
-
-C’est un premier essai sur cette machine, pas une capacité maximale
-ni une moyenne issue de plusieurs répétitions.
-
-### Mesures Spark
-
-Les JSON conservent les mesures brutes de chaque micro-lot.
-Certaines durées triggerExecution ont été nulles alors que
-addBatch était positif. Le débit global fourni par Spark
-n’est donc pas utilisé dans le dashboard.
-
-Le dashboard affiche un indicateur séparé basé sur addBatch,
-limité au traitement et à l’écriture. Il ne faut pas le confondre
-avec le chronométrage indépendant de la requête complète.
+Conserver ensemble Output et checkpoint. Ne pas lancer deux Consumers avec
+le même checkpoint. Les checkpoints et données générées ne sont pas livrés
+sur GitHub. Les essais de lecture de fichiers précis nécessitent les images
+ou références de test locales correspondantes.
