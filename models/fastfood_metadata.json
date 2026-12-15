@@ -11,8 +11,17 @@
   "resize_method": "NEAREST",
   "normalization": "divide_by_255",
   "feature_order": "HWC",
-  "validation_accuracy": 0.465625,
-  "training_seconds": 7.506255719999899,
   "model_type": "RandomForestClassifier",
-  "n_estimators": 200
+  "n_estimators": 200,
+  "training_seconds": 13.668678871001248,
+  "validation_accuracy": 0.4875,
+  "onnx_validation_accuracy": 0.48875,
+  "onnx_label_differences": 11,
+  "training_data_source": "consumer_output_parquet",
+  "preparation_run_id": "2aa8f6f27443",
+  "train_output": "data/output/preparation/2aa8f6f27443/Train",
+  "valid_output": "data/output/preparation/2aa8f6f27443/Valid",
+  "train_images": 7500,
+  "valid_images": 1600,
+  "model_sha256": "97586e805593bc132e66cc677385ce69573e247cf7da0b1e1b93207cb6c7a761"
 }

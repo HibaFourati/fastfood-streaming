@@ -16,10 +16,33 @@ RESULT_COLUMNS = [
     "status",
     "error_message",
     "processed_at",
+    "processing_ms",
 ]
 
-#récupérer les résultats de classification enregistrés par le Consumer
-def read_predictions(output_dir="data/output"):
+
+
+def get_active_paths():
+    """Retrouve les dossiers du dernier essai de classification."""
+    manifest = PROJECT_ROOT / "data/classification/current.json"
+
+    if manifest.is_file():
+        settings = json.loads(manifest.read_text(encoding="utf-8"))
+        return {
+            "output": settings["output"],
+            "metrics": settings["metrics"],
+        }
+
+    return {
+        "output": "data/output",
+        "metrics": "data/metrics",
+    }
+
+
+# Récupère les résultats de classification enregistrés par le Consumer.
+def read_predictions(output_dir=None):
+    if output_dir is None:
+        output_dir = get_active_paths()["output"]
+
     output = PROJECT_ROOT / output_dir
     logs = output / "_spark_metadata"
 
@@ -79,8 +102,11 @@ def read_predictions(output_dir="data/output"):
         ignore_index=True
     )
 
-def read_metrics():
-    folder = PROJECT_ROOT / "data" / "metrics"
+def read_metrics(metrics_dir=None):
+    if metrics_dir is None:
+        metrics_dir = get_active_paths()["metrics"]
+
+    folder = PROJECT_ROOT / metrics_dir
 
     columns = [
         "query_id",

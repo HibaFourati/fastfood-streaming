@@ -21,3 +21,11 @@ models/*
 # Fichiers du système
 .DS_Store
 Thumbs.db
+
+# Sauvegardes locales
+*.backup_*
+ml/train_model_avant_output_*.py
+visualization/*_avant_durees_*.py
+
+# Anciens modèles
+models/history/

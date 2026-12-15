@@ -9,8 +9,8 @@ import org.apache.spark.sql.types._
 import java.sql.Timestamp
 import scala.util.control.NonFatal
 
-// Une ligne de résultat par image.
-// Si une image est illisible, on conserve une ligne d'erreur.
+// Structure du résultat enregistré pour chaque image.
+// Option permet de laisser la classe et le score absents en cas d'erreur.
 case class ClassificationResult(
     path: String,
     size_bytes: Long,
@@ -18,18 +18,20 @@ case class ClassificationResult(
     score: Option[Double],
     status: String,
     error_message: Option[String],
-    processed_at: Timestamp
+    processed_at: Timestamp,
+    processing_ms: Double
 )
 
 object StructuredStreamingConsumer {
 
   def main(args: Array[String]): Unit = {
 
-    // 1. Configuration du Consumer.
-    // Utilise la configuration habituelle, ou celle donnée en argument.
-val configName = args.headOption.getOrElse("application")
-val config = ConfigFactory.load(configName).getConfig("consumer")
+    // Charge la configuration passée en argument, par exemple consumer-demo.
+    // Sans argument, utilise application.conf.
+    val configName = args.headOption.getOrElse("application")
+    val config = ConfigFactory.load(configName).getConfig("consumer")
 
+    // Récupère les chemins et les réglages du traitement.
     val inputDir = config.getString("input-dir")
     val outputDir = config.getString("output-dir")
     val checkpointDir = config.getString("checkpoint-dir")
@@ -38,22 +40,27 @@ val config = ConfigFactory.load(configName).getConfig("consumer")
     val maxFiles = config.getInt("max-files-per-trigger")
     val triggerInterval = config.getString("trigger-interval")
     val triggerMode = config.getString("trigger-mode")
-
-require(
-  Set("continuous", "available-now").contains(triggerMode),
-  "trigger-mode doit être continuous ou available-now."
-)
-
-val selectedTrigger =
-  if (triggerMode == "available-now") {
-    Trigger.AvailableNow()
-  } else {
-    Trigger.ProcessingTime(triggerInterval)
-  }
     val metricsDir = config.getString("metrics-dir")
 
+    // Vérifie les paramètres avant de démarrer Spark.
     require(maxFiles > 0, "max-files-per-trigger doit être positif.")
 
+    require(
+      Set("continuous", "available-now").contains(triggerMode),
+      "trigger-mode doit être continuous ou available-now."
+    )
+
+    // available-now traite les fichiers disponibles puis s'arrête.
+    // continuous est le nom choisi dans notre configuration :
+    // il utilise des micro-lots avec une cadence définie par triggerInterval.
+    val selectedTrigger =
+      if (triggerMode == "available-now") {
+        Trigger.AvailableNow()
+      } else {
+        Trigger.ProcessingTime(triggerInterval)
+      }
+
+    // Lance Spark sur l'ordinateur local en utilisant les cœurs disponibles.
     val spark = SparkSession.builder()
       .appName("FastFood Consumer")
       .master("local[*]")
@@ -61,18 +68,22 @@ val selectedTrigger =
 
     spark.sparkContext.setLogLevel("WARN")
 
-    // Permet à Spark de convertir nos objets Scala en lignes.
+    // Fournit les conversions entre les lignes Spark et nos objets Scala.
     import spark.implicits._
-
-    // Enregistre les mesures des micro-lots terminés.
-spark.streams.addListener(
-  new ProcessingMetricsListener(metricsDir)
-)
 
     try {
 
-      // 2. Vérifie au démarrage que le modèle peut être chargé.
-      val modelCheck = new OnnxClassifier(modelPath, metadataPath)
+      // Récupère les mesures Spark à la fin de chaque micro-lot.
+      spark.streams.addListener(
+        new ProcessingMetricsListener(metricsDir)
+      )
+
+      // Vérifie dès le démarrage que le modèle et ses métadonnées
+      // peuvent être chargés. Ce classificateur sert uniquement au contrôle.
+      val modelCheck = new OnnxClassifier(
+        modelPath,
+        metadataPath
+      )
 
       try {
         println("Modèle ONNX accessible : OK")
@@ -80,7 +91,8 @@ spark.streams.addListener(
         modelCheck.close()
       }
 
-      // 3. Schéma des fichiers images.
+      // Décrit les informations renvoyées par la lecture d'un fichier :
+      // chemin, date de modification, taille et contenu en octets.
       val imageSchema = StructType(Seq(
         StructField("path", StringType),
         StructField("modificationTime", TimestampType),
@@ -88,6 +100,9 @@ spark.streams.addListener(
         StructField("content", BinaryType)
       ))
 
+      // Configure la surveillance du dossier d'entrée.
+      // maxFiles limite le nombre de nouveaux fichiers par micro-lot.
+      // Le traitement démarrera lors de l'appel à start(), plus bas.
       val images = spark.readStream
         .format("binaryFile")
         .schema(imageSchema)
@@ -95,41 +110,56 @@ spark.streams.addListener(
         .option("maxFilesPerTrigger", maxFiles)
         .load(inputDir)
 
-      // Chaque élément contient :
-      // chemin, taille en octets, contenu de l'image.
+      // Conserve uniquement le chemin, la taille et les octets de l'image.
       val inputs = images
         .select("path", "length", "content")
         .as[(String, Long, Array[Byte])]
 
-      // 4. Classe les images dans les partitions Spark.
+      // Applique la classification à chaque partition organisée par Spark.
+      // Plusieurs partitions peuvent travailler en parallèle.
       val predictions = inputs.mapPartitions { rows =>
 
+        // Une partition vide n'a besoin ni de modèle ni de résultat.
         if (!rows.hasNext) {
           Iterator.empty
-
         } else {
 
-          // Un chargement du modèle par partition non vide,
-          // et non un chargement pour chaque image.
+          // Charge le modèle une fois pour cette partition,
+          // puis le réutilise pour toutes ses images.
           val classifier = new OnnxClassifier(
             modelPath,
             metadataPath
           )
 
-          // Ferme le modèle à la fin de la tâche Spark,
-          // y compris si la tâche est interrompue.
+          // Libère le modèle à la fin de la tâche Spark,
+          // même si cette tâche échoue ou est interrompue.
           TaskContext.get().addTaskCompletionListener[Unit] { _ =>
             classifier.close()
           }
 
+          // Traite les images de cette partition l'une après l'autre.
           rows.map {
             case (path, size, content) =>
 
-              try {
+              // Mesure la durée de préparation et de prédiction d'une image.
+              // La lecture initiale du fichier et le chargement du modèle
+              // ont lieu avant ce chronomètre.
+              val imageStartNanos = System.nanoTime()
 
-                // La prédiction utilise uniquement les pixels.
+              val result = try {
+
+                // Le classificateur prépare les pixels puis exécute ONNX.
+                // Il utilise le contenu de l'image pour prédire sa classe.
                 val prediction = classifier.predict(content)
 
+                // Convertit les nanosecondes écoulées en millisecondes.
+                // L'écriture du résultat en Parquet n'est pas comprise.
+                val processingMs =
+                  (System.nanoTime() - imageStartNanos) / 1000000.0
+
+                // Construit une ligne de résultat en mémoire.
+                // Le statut ok indique que la prédiction a été exécutée,
+                // sans garantir que la classe choisie soit correcte.
                 ClassificationResult(
                   path = path,
                   size_bytes = size,
@@ -139,14 +169,18 @@ spark.streams.addListener(
                   error_message = None,
                   processed_at = new Timestamp(
                     System.currentTimeMillis()
-                  )
+                  ),
+                  processing_ms = processingMs
                 )
 
               } catch {
                 case NonFatal(error) =>
 
-                  // Une image problématique ne bloque pas
-                  // toutes les autres images du flux.
+                  // En cas d'erreur sur cette image, conserve une ligne
+                  // d'échec et laisse le traitement passer aux suivantes.
+                  val processingMs =
+                    (System.nanoTime() - imageStartNanos) / 1000000.0
+
                   ClassificationResult(
                     path = path,
                     size_bytes = size,
@@ -159,17 +193,31 @@ spark.streams.addListener(
                     ),
                     processed_at = new Timestamp(
                       System.currentTimeMillis()
-                    )
+                    ),
+                    processing_ms = processingMs
                   )
               }
+
+              // Affiche le statut et la durée individuelle dans le terminal.
+              println(
+                f"Image : ${result.path} | " +
+                f"statut : ${result.status} | " +
+                f"préparation/prédiction : ${result.processing_ms}%.3f ms"
+              )
+
+              // Renvoie la ligne qui sera enregistrée par writeStream.
+              result
           }
         }
       }
 
-      // 5. Enregistre les nouvelles lignes en Parquet.
-      // Horloge monotone : mesure le temps écoulé,
-// indépendamment des corrections de l'heure système.
-val startNanos = System.nanoTime()
+      // Chronomètre la requête depuis son lancement jusqu'à sa fin.
+      // Ce chronomètre commence après l'initialisation de Spark
+      // et la vérification du modèle.
+      val queryStartNanos = System.nanoTime()
+
+      // Démarre le flux et ajoute les nouveaux résultats en Parquet.
+      // Le checkpoint conserve la progression pour reprendre après un arrêt.
       val query = predictions.writeStream
         .format("parquet")
         .outputMode("append")
@@ -183,20 +231,26 @@ val startNanos = System.nanoTime()
 
       println(s"Consumer : surveillance de $inputDir")
       println(s"Prédictions Parquet : $outputDir")
+      println("Durée individuelle enregistrée dans processing_ms")
       println("Pour arrêter : Ctrl + C")
 
+      // Garde le programme actif tant que la requête tourne.
+      // En mode continu, le Consumer attend les nouvelles arrivées.
       query.awaitTermination()
+
+      // En mode available-now, affiche le temps global une fois
+      // tous les fichiers de cet essai traités et la requête terminée.
       if (triggerMode == "available-now") {
+        val elapsedSeconds =
+          (System.nanoTime() - queryStartNanos) / 1000000000.0
 
-  val elapsedSeconds =
-    (System.nanoTime() - startNanos) / 1000000000.0
-
-  println(
-    f"Traitement des fichiers disponibles terminé en $elapsedSeconds%.3f secondes."
-  )
-}
+        println(
+          f"Traitement des fichiers disponibles terminé en $elapsedSeconds%.3f secondes."
+        )
+      }
 
     } finally {
+      // Libère les ressources Spark à la sortie du programme.
       spark.stop()
     }
   }

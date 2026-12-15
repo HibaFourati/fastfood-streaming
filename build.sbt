@@ -44,3 +44,7 @@ lazy val root = (project in file("."))
     name := "fastfood-streaming",
     publish / skip := true
   )
+
+// Lecture des images WebP, même avec une extension incorrecte.
+consumer / libraryDependencies +=
+  "com.twelvemonkeys.imageio" % "imageio-webp" % "3.12.0"

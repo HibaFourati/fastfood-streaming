@@ -24,7 +24,8 @@ object FileProducer {
     try {
 
       // 1. Lit les réglages de application.conf.
-      val config = ConfigFactory.load().getConfig("producer")
+      val configName = args.headOption.getOrElse("application")
+      val config = ConfigFactory.load(configName).getConfig("producer")
 
       val sourceDir = config.getString("source-dir")
       val destinationDir = config.getString("destination-dir")
