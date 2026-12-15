@@ -18,7 +18,7 @@ RESULT_COLUMNS = [
     "processed_at",
 ]
 
-
+#récupérer les résultats de classification enregistrés par le Consumer
 def read_predictions(output_dir="data/output"):
     output = PROJECT_ROOT / output_dir
     logs = output / "_spark_metadata"
